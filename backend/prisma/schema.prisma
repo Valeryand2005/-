@@ -1,0 +1,176 @@
+// Prisma schema for Universal Schedule
+// По умолчанию SQLite (без Docker). Для PostgreSQL замените provider и DATABASE_URL в .env
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// --- Events (Calendar) ---
+model ScheduleEvent {
+  id                   String   @id @default(cuid())
+  title                String
+  type                 EventType
+  start                DateTime
+  end                  DateTime
+  color                String?
+  comment              String?
+  attendance           Attendance? @default(UNKNOWN)
+  workReport           String?
+  linkedStudentId      String?
+  linkedLessonId       String?
+  linkedSportSessionId String?
+  recurrenceType       String?  @default("ONCE") @map("recurrence_type")  // ONCE | WEEKLY
+  dayOfWeek            Int?     @map("day_of_week")  // 1=Mon .. 7=Sun (ISO)
+  attendanceOverrides  String?  @map("attendance_overrides")  // JSON: { "YYYY-MM-DD": "PRESENT"|"ABSENT"|"UNKNOWN" }
+  cancelledOccurrences   String?  @map("cancelled_occurrences") // JSON: ["YYYY-MM-DD", ...]
+  rescheduledOccurrences String?  @map("rescheduled_occurrences") // JSON: ["YYYY-MM-DD", ...] — показываем с пометкой «Перенесено»
+
+  @@map("schedule_events")
+}
+
+enum EventType {
+  UNIVERSITY
+  LECTURE
+  LAB
+  COURSE
+  TUTORING
+  PERSONAL
+  MAFIA
+  SPORT
+}
+
+enum Attendance {
+  PRESENT
+  ABSENT
+  UNKNOWN
+}
+
+// --- Deadlines ---
+model Deadline {
+  id          String         @id @default(cuid())
+  subject     String
+  title       String
+  dueAt       DateTime
+  priority    Priority       @default(MEDIUM)
+  status      DeadlineStatus @default(TODO)
+  description String?
+  category    String?   // "Работа" | "Личное"
+  tasks       String?   @map("tasks") // JSON: [{ id, title, done }, ...]
+
+  @@map("deadlines")
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum DeadlineStatus {
+  TODO
+  IN_PROGRESS
+  DONE
+}
+
+// --- Students (with lessons and payments) ---
+model Student {
+  id          String   @id @default(cuid())
+  name        String
+  avatarColor String   @map("avatar_color")
+  contacts    String
+  tariff      String
+  notes       String?
+  lessons     StudentLesson[]
+  payments    Payment[]
+
+  @@map("students")
+}
+
+model StudentLesson {
+  id           String           @id @default(cuid())
+  studentId    String           @map("student_id")
+  student      Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  date         DateTime
+  topic        String
+  homework     String?
+  controlWork  String?          @map("control_work")
+  testScore    Int?             @map("test_score")
+  topicComment String?          @map("topic_comment")
+  studentComment String?        @map("student_comment")
+  status       LessonStatus     @default(PLANNED)
+
+  @@map("student_lessons")
+}
+
+enum LessonStatus {
+  PLANNED
+  DONE
+  RESCHEDULED
+  CANCELLED
+}
+
+model Payment {
+  id        String        @id @default(cuid())
+  studentId String        @map("student_id")
+  student   Student       @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  date      DateTime
+  amount    Int
+  status    PaymentStatus @default(PENDING)
+
+  @@map("payments")
+}
+
+enum PaymentStatus {
+  PAID
+  PENDING
+}
+
+// --- Sports ---
+model SportSession {
+  id             String   @id @default(cuid())
+  date           DateTime
+  title          String
+  durationHours  Float    @map("duration_hours")
+  attended       Boolean? // null = не отмечено, true = посетил, false = не посетил
+
+  @@map("sport_sessions")
+}
+
+model KBJUEntry {
+  id       String   @id @default(cuid())
+  date     DateTime
+  calories Int
+  protein  Int
+  fat      Int
+  carbs    Int
+
+  @@map("kbju_entries")
+}
+
+// --- Finances ---
+model SalaryEntry {
+  id     String   @id @default(cuid())
+  date   DateTime
+  amount Int
+  source String
+
+  @@map("salary_entries")
+}
+
+model Expense {
+  id          String   @id @default(cuid())
+  date        DateTime
+  amount      Int
+  description String
+
+  @@map("expenses")
+}
+
+
+
+
