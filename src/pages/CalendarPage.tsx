@@ -37,6 +37,7 @@ import { useEventColors } from '../context/EventColorsContext';
 import { EventType, ScheduleEvent, Deadline, RecurrenceType, SportSession, Student, StudentLesson } from '../types';
 import AssignmentLateIcon from '@mui/icons-material/AssignmentLate';
 import EditIcon from '@mui/icons-material/Edit';
+import { DeadlineTask } from '../types';
 
 /** Событие для отображения: может быть «развёрнутым» еженедельным (originalEvent — исходная запись для API) */
 type DisplayEvent = ScheduleEvent & { originalEvent?: ScheduleEvent; rescheduledOccurrence?: boolean };
@@ -185,19 +186,16 @@ function slotsOverlap(a: DaySlotItem, b: DaySlotItem): boolean {
   return a.startMs < b.endMs && b.startMs < a.endMs;
 }
 
-/** Общий расчёт колонок для событий и дедлайнов дня (дедлайны — слоты с displayAt и variant) */
-function computeDayLayoutWithDeadlines(
+/** Расчёт колонок только для событий (дедлайны больше не делят колонки, показываются как маркеры) */
+function computeDayLayout(
   dayEvents: DisplayEvent[],
-  dayDeadlineSlots: DeadlineSlot[],
   startHour: number,
   endHour: number,
   gridHeightPx: number
 ): {
   eventLayouts: EventLayoutItem[];
-  deadlineLayouts: { deadline: Deadline; variant: 'due' | 'approaching'; columnIndex: number; totalColumns: number; topPx: number }[];
 } {
   const totalMinutes = (endHour - startHour) * 60;
-  const slotDurationMin = 30;
   const slots: DaySlotItem[] = [];
   dayEvents.forEach((e) => {
     const start = dayjs(e.start);
@@ -212,20 +210,7 @@ function computeDayLayoutWithDeadlines(
       endMs: endMin * 60000
     });
   });
-  dayDeadlineSlots.forEach((slot) => {
-    const at = dayjs(slot.displayAt);
-    const startMin = minutesFromGridStart(at.hour(), at.minute(), startHour);
-    const endMin = Math.min(totalMinutes, startMin + slotDurationMin);
-    if (endMin <= 0 || startMin >= totalMinutes) return;
-    slots.push({
-      type: 'deadline',
-      deadline: slot.deadline,
-      variant: slot.variant,
-      startMs: startMin * 60000,
-      endMs: endMin * 60000
-    });
-  });
-  if (slots.length === 0) return { eventLayouts: [], deadlineLayouts: [] };
+  if (slots.length === 0) return { eventLayouts: [] };
   const parent = slots.map((_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   const union = (i: number, j: number) => {
@@ -244,12 +229,10 @@ function computeDayLayoutWithDeadlines(
     groups.set(root, list);
   });
   const eventLayouts: EventLayoutItem[] = [];
-  const deadlineLayouts: { deadline: Deadline; variant: 'due' | 'approaching'; columnIndex: number; totalColumns: number; topPx: number }[] = [];
   for (const group of groups.values()) {
     const sorted = [...group].sort((a, b) => a.startMs - b.startMs);
     const columns: number[] = [];
     const groupEventResults: EventLayoutItem[] = [];
-    const groupDeadlineResults: { deadline: Deadline; variant: 'due' | 'approaching'; columnIndex: number; topPx: number }[] = [];
     for (const slot of sorted) {
       const startMin = slot.startMs / 60000;
       const endMin = slot.endMs / 60000;
@@ -260,28 +243,20 @@ function computeDayLayoutWithDeadlines(
       }
       columns[col] = endMin;
       const topPercent = Math.max(0, (startMin / totalMinutes) * 100);
-      const topPx = (topPercent / 100) * gridHeightPx;
-      if (slot.type === 'event') {
-        const heightPercent = Math.min(100 - topPercent, ((endMin - startMin) / totalMinutes) * 100);
-        groupEventResults.push({
-          event: slot.event,
-          columnIndex: col,
-          totalColumns: 1,
-          topPercent,
-          heightPercent
-        });
-      } else {
-        groupDeadlineResults.push({ deadline: slot.deadline, variant: slot.variant, columnIndex: col, topPx });
-      }
+      const heightPercent = Math.min(100 - topPercent, ((endMin - startMin) / totalMinutes) * 100);
+      groupEventResults.push({
+        event: slot.event,
+        columnIndex: col,
+        totalColumns: 1,
+        topPercent,
+        heightPercent
+      });
     }
     const totalCols = columns.length;
     groupEventResults.forEach((r) => { r.totalColumns = totalCols; });
     eventLayouts.push(...groupEventResults);
-    groupDeadlineResults.forEach((r) => {
-      deadlineLayouts.push({ ...r, totalColumns: totalCols });
-    });
   }
-  return { eventLayouts, deadlineLayouts };
+  return { eventLayouts };
 }
 
 /** Только позиция по времени (top, height) — для наложения блоков друг на друга в неделе */
@@ -356,6 +331,37 @@ const DEADLINE_COLOR = '#DC2626';
 const DEADLINE_BG = '#FEE2E2';
 const APPROACHING_COLOR = '#EA580C';
 const APPROACHING_BG = '#FFEDD5';
+
+/** Маленький маркер дедлайна — показывает количество дедлайнов, открывается по клику */
+const DeadlineMarker: React.FC<{
+  deadlines: Array<{ deadline: Deadline; variant: 'due' | 'approaching' }>;
+  onClick: () => void;
+}> = ({ deadlines, onClick }) => {
+  // Определяем цвет: если есть хотя бы один "due", используем красный, иначе оранжевый
+  const hasDue = deadlines.some((d) => d.variant === 'due');
+  const color = hasDue ? DEADLINE_COLOR : APPROACHING_COLOR;
+  const count = deadlines.length;
+  
+  return (
+    <Chip
+      icon={<AssignmentLateIcon sx={{ fontSize: 14, color: '#fff' }} />}
+      label={count > 1 ? count : '!'}
+      onClick={onClick}
+      sx={{
+        height: 20,
+        fontSize: '0.7rem',
+        fontWeight: 700,
+        bgcolor: color,
+        color: '#fff',
+        cursor: 'pointer',
+        '&:hover': { bgcolor: color, opacity: 0.9 },
+        '& .MuiChip-icon': { color: '#fff', marginLeft: '4px' },
+        '& .MuiChip-label': { paddingLeft: '4px', paddingRight: '6px' }
+      }}
+      title={count > 1 ? `${count} дедлайнов` : deadlines[0]?.deadline.title}
+    />
+  );
+};
 
 const DeadlineCard: React.FC<{
   deadline: Deadline;
@@ -667,7 +673,25 @@ export const CalendarPage: React.FC = () => {
   const queryClient = useQueryClient();
   const { students, updateStudent, getStudentById, addLesson, updateLesson } = useStudents();
   const { sessions, updateSession, addSession } = useSports();
-  const { deadlines } = useDeadlines();
+  const { deadlines, updateDeadline } = useDeadlines();
+  const [viewingDeadlines, setViewingDeadlines] = useState<Array<{ deadline: Deadline; variant: 'due' | 'approaching' }> | null>(null);
+
+  const handleToggleViewingTask = (deadlineId: string, taskId: string) => {
+    const d = deadlines.find((dl) => dl.id === deadlineId);
+    if (!d) return;
+    const currentTasks: DeadlineTask[] = d.tasks ?? [];
+    const nextTasks = currentTasks.map((t) =>
+      t.id === taskId ? { ...t, done: !t.done } : t
+    );
+    updateDeadline(deadlineId, { tasks: nextTasks });
+    setViewingDeadlines((prev) =>
+      prev ? prev.map((item) =>
+        item.deadline.id === deadlineId
+          ? { ...item, deadline: { ...item.deadline, tasks: nextTasks } }
+          : item
+      ) : null
+    );
+  };
   const { colors: typeColors, defaultColors: defaultTypeColors } = useEventColors();
   const [mode, setMode] = useState<ViewMode>('week');
   const [currentDate, setCurrentDate] = useState<Dayjs>(dayjs());
@@ -1172,15 +1196,19 @@ export const CalendarPage: React.FC = () => {
               }
               return (
                 <>
+                  {/* Маркер дедлайнов вверху — один маркер для всех дедлайнов дня */}
+                  {daySlots.length > 0 && (
+                    <Box sx={{ mb: 2 }}>
+                      <DeadlineMarker
+                        deadlines={daySlots.map((slot) => ({ deadline: slot.deadline, variant: slot.variant }))}
+                        onClick={() => setViewingDeadlines(daySlots.map((slot) => ({ deadline: slot.deadline, variant: slot.variant })))}
+                      />
+                    </Box>
+                  )}
                   {[...filteredEvents]
                     .sort((a, b) => dayjs(a.start).valueOf() - dayjs(b.start).valueOf())
                     .map((e) => (
                       <EventCard key={e.id} event={e} onAttendanceChange={updateAttendance} onEdit={handleOpenEdit} onDelete={deleteEvent} onReschedule={handleOpenReschedule} compact={false} />
-                    ))}
-                  {daySlots
-                    .sort((a, b) => dayjs(a.displayAt).valueOf() - dayjs(b.displayAt).valueOf())
-                    .map((slot) => (
-                      <DeadlineCard key={`${slot.deadline.id}-${slot.variant}`} deadline={slot.deadline} compact={false} variant={slot.variant} />
                     ))}
                 </>
               );
@@ -1223,9 +1251,8 @@ export const CalendarPage: React.FC = () => {
                 const key = d.format('YYYY-MM-DD');
                 const dayEvents = eventsByDay.get(key) ?? [];
                 const dayDeadlineSlots = deadlineSlotsByDay.get(key) ?? [];
-                const { eventLayouts, deadlineLayouts } = computeDayLayoutWithDeadlines(
+                const { eventLayouts } = computeDayLayout(
                   dayEvents,
-                  dayDeadlineSlots,
                   TIME_GRID_START,
                   TIME_GRID_END,
                   TIME_GRID_HEIGHT_PX
@@ -1245,6 +1272,22 @@ export const CalendarPage: React.FC = () => {
                       '&:first-of-type': { borderLeft: '1px solid', borderColor: 'divider' }
                     }}
                   >
+                    {/* Маркер дедлайнов в правом верхнем углу — один маркер для всех дедлайнов дня */}
+                    {dayDeadlineSlots.length > 0 && (
+                      <Box
+                        sx={{
+                          position: 'absolute',
+                          top: 4,
+                          right: 4,
+                          zIndex: 100
+                        }}
+                      >
+                        <DeadlineMarker
+                          deadlines={dayDeadlineSlots.map((slot) => ({ deadline: slot.deadline, variant: slot.variant }))}
+                          onClick={() => setViewingDeadlines(dayDeadlineSlots.map((slot) => ({ deadline: slot.deadline, variant: slot.variant })))}
+                        />
+                      </Box>
+                    )}
                     {eventLayouts.map(({ event, columnIndex, totalColumns, topPercent, heightPercent }, index) => {
                       const topPx = (topPercent / 100) * TIME_GRID_HEIGHT_PX;
                       const heightPx = Math.max(Math.round(PX_PER_HOUR * 0.5), (heightPercent / 100) * TIME_GRID_HEIGHT_PX - 2);
@@ -1269,28 +1312,6 @@ export const CalendarPage: React.FC = () => {
                           }}
                         >
                           <EventCard event={event} onAttendanceChange={updateAttendance} onEdit={handleOpenEdit} onDelete={deleteEvent} onReschedule={handleOpenReschedule} compact fillHeight narrow={totalColumns > 1} />
-                        </Box>
-                      );
-                    })}
-                    {deadlineLayouts.map(({ deadline, variant, columnIndex, totalColumns, topPx }) => {
-                      const leftPct = (columnIndex / totalColumns) * 100;
-                      const widthDeduction = widthDeductionFor(totalColumns);
-                      return (
-                        <Box
-                          key={`${deadline.id}-${variant}`}
-                          sx={{
-                            position: 'absolute',
-                            left: totalColumns === 1 ? 2 : `calc(2px + ${leftPct}% + ${columnIndex * gap}px)`,
-                            width: totalColumns === 1 ? 'calc(100% - 4px)' : `calc(${100 / totalColumns}% - ${widthDeduction}px)`,
-                            top: topPx,
-                            minHeight: 56,
-                            p: 0.5,
-                            zIndex: 1,
-                            overflow: 'visible',
-                            boxSizing: 'border-box'
-                          }}
-                        >
-                          <DeadlineCard deadline={deadline} compact variant={variant} />
                         </Box>
                       );
                     })}
@@ -1337,19 +1358,30 @@ export const CalendarPage: React.FC = () => {
                       bgcolor: !isCurrentMonth ? 'action.hover' : 'background.paper'
                     }}
                   >
-                    <Typography
-                      variant="body2"
-                      fontWeight={isToday ? 700 : 400}
-                      color={!isCurrentMonth ? 'text.disabled' : isToday ? 'primary.main' : 'text.primary'}
-                    >
-                      {d.format('D')}
-              </Typography>
+                    <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 0.5 }}>
+                      <Typography
+                        variant="body2"
+                        fontWeight={isToday ? 700 : 400}
+                        color={!isCurrentMonth ? 'text.disabled' : isToday ? 'primary.main' : 'text.primary'}
+                      >
+                        {d.format('D')}
+                      </Typography>
+                      {/* Маркер дедлайнов рядом с числом дня — один маркер для всех дедлайнов */}
+                      {(() => {
+                        const dayKey = d.format('YYYY-MM-DD');
+                        const slots = deadlineSlotsByDay.get(dayKey) ?? [];
+                        if (slots.length === 0) return null;
+                        return (
+                          <DeadlineMarker
+                            deadlines={slots.map((slot) => ({ deadline: slot.deadline, variant: slot.variant }))}
+                            onClick={() => setViewingDeadlines(slots.map((slot) => ({ deadline: slot.deadline, variant: slot.variant })))}
+                          />
+                        );
+                      })()}
+                    </Stack>
                     {dayEvents.map((e) => (
                       <EventCard key={e.id} event={e} onAttendanceChange={updateAttendance} onEdit={handleOpenEdit} monthOnly />
                     ))}
-                    {dayDeadlines.map((dl) => (
-                      <DeadlineCard key={dl.id} deadline={dl} monthOnly />
-              ))}
             </Box>
                 );
               })}
@@ -1600,6 +1632,77 @@ export const CalendarPage: React.FC = () => {
             Перенести
           </Button>
         </DialogActions>
+      </Dialog>
+
+      {/* Просмотр списка дедлайнов с названием и временем сдачи */}
+      <Dialog open={!!viewingDeadlines} onClose={() => setViewingDeadlines(null)} fullWidth maxWidth="sm" PaperProps={{ sx: { borderRadius: 3 } }}>
+        {viewingDeadlines && viewingDeadlines.length > 0 && (
+          <>
+            <DialogTitle sx={{ fontWeight: 600 }}>
+              {viewingDeadlines.length === 1 ? 'Дедлайн' : `Дедлайны (${viewingDeadlines.length})`}
+            </DialogTitle>
+            <DialogContent sx={{ pt: 1, display: 'flex', flexDirection: 'column', gap: 2 }}>
+              {viewingDeadlines
+                .sort((a, b) => dayjs(a.deadline.dueAt).valueOf() - dayjs(b.deadline.dueAt).valueOf())
+                .map((item, index) => {
+                  const deadline = item.deadline;
+                  const due = dayjs(deadline.dueAt);
+                  const isApproaching = item.variant === 'approaching';
+                  const color = isApproaching ? APPROACHING_COLOR : DEADLINE_COLOR;
+                  
+                  return (
+                    <Box
+                      key={deadline.id}
+                      sx={{
+                        p: 2,
+                        borderRadius: 2,
+                        border: `1px solid ${color}40`,
+                        bgcolor: isApproaching ? APPROACHING_BG : DEADLINE_BG,
+                        ...(index < viewingDeadlines.length - 1 && { mb: 1 })
+                      }}
+                    >
+                      <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1 }}>
+                        <AssignmentLateIcon sx={{ color, fontSize: 20 }} />
+                        <Typography variant="subtitle1" fontWeight={600} sx={{ color, flex: 1 }}>
+                          {deadline.title}
+                        </Typography>
+                      </Stack>
+                      <Typography variant="body2" sx={{ color, mb: 1 }}>
+                        {isApproaching ? 'Приближается: ' : ''}Сдать до: {due.format('D MMMM YYYY HH:mm')}
+                      </Typography>
+                      {deadline.subject && (
+                        <Typography variant="body2" sx={{ color, opacity: 0.8, mb: 1 }}>
+                          Предмет: {deadline.subject}
+                        </Typography>
+                      )}
+                      {deadline.description && (
+                        <Typography variant="body2" sx={{ color, opacity: 0.9, whiteSpace: 'pre-wrap', mb: 1 }}>
+                          {deadline.description}
+                        </Typography>
+                      )}
+                      {(() => {
+                        const tasks: DeadlineTask[] = deadline.tasks ?? [];
+                        if (tasks.length === 0) return null;
+                        const doneCount = tasks.filter((t) => t.done).length;
+                        const total = tasks.length;
+                        const percent = Math.round((doneCount / total) * 100);
+                        return (
+                          <Box sx={{ mt: 1 }}>
+                            <Typography variant="caption" sx={{ color, fontWeight: 600 }}>
+                              Подзадачи: {doneCount}/{total} ({percent}%)
+                            </Typography>
+                          </Box>
+                        );
+                      })()}
+                    </Box>
+                  );
+                })}
+            </DialogContent>
+            <DialogActions sx={{ px: 3, pb: 2 }}>
+              <Button onClick={() => setViewingDeadlines(null)}>Закрыть</Button>
+            </DialogActions>
+          </>
+        )}
       </Dialog>
     </Box>
   );

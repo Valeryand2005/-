@@ -56,6 +56,8 @@ export interface StudentLesson {
   homework?: string;
   controlWork?: string;
   testScore?: number;
+  /** Массив номеров решённых заданий (1-27). Задания 26 и 27 весят по 2 первичных балла */
+  solvedTasks?: number[];
   topicComment?: string;
   studentComment?: string;
   status: 'PLANNED' | 'DONE' | 'RESCHEDULED' | 'CANCELLED';

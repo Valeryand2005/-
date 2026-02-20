@@ -3,7 +3,16 @@ import { prisma } from '../lib/prisma.js';
 
 export const studentsRouter = Router();
 
-function mapLesson(l: { id: string; date: Date; topic: string; homework: string | null; controlWork: string | null; testScore: number | null; topicComment: string | null; studentComment: string | null; status: string }) {
+function mapLesson(l: { id: string; date: Date; topic: string; homework: string | null; controlWork: string | null; testScore: number | null; solvedTasks: string | null; topicComment: string | null; studentComment: string | null; status: string }) {
+  let solvedTasksArray: number[] | undefined;
+  if (l.solvedTasks) {
+    try {
+      solvedTasksArray = JSON.parse(l.solvedTasks);
+    } catch {
+      solvedTasksArray = undefined;
+    }
+  }
+  
   return {
     id: l.id,
     date: l.date.toISOString(),
@@ -11,6 +20,7 @@ function mapLesson(l: { id: string; date: Date; topic: string; homework: string 
     homework: l.homework ?? undefined,
     controlWork: l.controlWork ?? undefined,
     testScore: l.testScore ?? undefined,
+    solvedTasks: solvedTasksArray,
     topicComment: l.topicComment ?? undefined,
     studentComment: l.studentComment ?? undefined,
     status: l.status,
@@ -120,7 +130,7 @@ studentsRouter.delete('/:id', async (req, res) => {
 studentsRouter.post('/:studentId/lessons', async (req, res) => {
   try {
     const { studentId } = req.params;
-    const body = req.body as { date: string; topic: string; homework?: string; controlWork?: string; testScore?: number; topicComment?: string; studentComment?: string; status?: string };
+    const body = req.body as { date: string; topic: string; homework?: string; controlWork?: string; testScore?: number; solvedTasks?: number[]; topicComment?: string; studentComment?: string; status?: string };
     const l = await prisma.studentLesson.create({
       data: {
         studentId,
@@ -129,6 +139,7 @@ studentsRouter.post('/:studentId/lessons', async (req, res) => {
         homework: body.homework ?? null,
         controlWork: body.controlWork ?? null,
         testScore: body.testScore ?? null,
+        solvedTasks: body.solvedTasks ? JSON.stringify(body.solvedTasks) : null,
         topicComment: body.topicComment ?? null,
         studentComment: body.studentComment ?? null,
         status: (body.status as any) ?? 'PLANNED',
@@ -151,6 +162,11 @@ studentsRouter.patch('/:studentId/lessons/:lessonId', async (req, res) => {
     if (typeof body.homework === 'string') data.homework = body.homework;
     if (typeof body.controlWork === 'string') data.controlWork = body.controlWork;
     if (typeof body.testScore === 'number') data.testScore = body.testScore;
+    if (Array.isArray(body.solvedTasks)) {
+      data.solvedTasks = body.solvedTasks.length > 0 ? JSON.stringify(body.solvedTasks) : null;
+    } else if (body.solvedTasks === null || body.solvedTasks === undefined) {
+      data.solvedTasks = null;
+    }
     if (typeof body.topicComment === 'string') data.topicComment = body.topicComment;
     if (typeof body.studentComment === 'string') data.studentComment = body.studentComment;
     if (typeof body.status === 'string') data.status = body.status;

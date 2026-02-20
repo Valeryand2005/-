@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import {
   Avatar,
   Box,
@@ -26,7 +26,10 @@ import {
   Accordion,
   AccordionSummary,
   AccordionDetails,
-  Collapse
+  Collapse,
+  Checkbox,
+  FormControlLabel,
+  FormGroup
 } from '@mui/material';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
@@ -52,6 +55,58 @@ const LESSON_STATUS_ORDER: Record<string, number> = {
   DONE: 2,
   CANCELLED: 3
 };
+
+/** Таблица перевода первичных баллов в тестовые (изображение) */
+const PRIMARY_TO_TEST_SCORE_TABLE: Record<number, number> = {
+  1: 7,
+  2: 14,
+  3: 20,
+  4: 27,
+  5: 34,
+  6: 40,
+  7: 43,
+  8: 46,
+  9: 48,
+  10: 51,
+  11: 54,
+  12: 56,
+  13: 59,
+  14: 62,
+  15: 64,
+  16: 67,
+  17: 70,
+  18: 72,
+  19: 75,
+  20: 78,
+  21: 80,
+  22: 83,
+  23: 85,
+  24: 88,
+  25: 90,
+  26: 93,
+  27: 95,
+  28: 98,
+  29: 100
+};
+
+/** Вычисляет первичный балл на основе решённых заданий */
+function calculatePrimaryScore(solvedTasks: number[]): number {
+  let score = 0;
+  for (const taskNum of solvedTasks) {
+    if (taskNum === 26 || taskNum === 27) {
+      score += 2; // Задания 26 и 27 весят по 2 первичных балла
+    } else if (taskNum >= 1 && taskNum <= 27) {
+      score += 1; // Остальные задания по 1 баллу
+    }
+  }
+  return score;
+}
+
+/** Переводит первичный балл в тестовый по таблице */
+function convertToTestScore(primaryScore: number): number | null {
+  if (primaryScore === 0) return null;
+  return PRIMARY_TO_TEST_SCORE_TABLE[primaryScore] ?? null;
+}
 
 const StudentDetails: React.FC<{
   student: Student;
@@ -87,7 +142,7 @@ const StudentDetails: React.FC<{
     topic: string;
     homework: string;
     controlWork: string;
-    testScore: string;
+    solvedTasks: number[];
     topicComment: string;
     studentComment: string;
   }>({
@@ -95,7 +150,7 @@ const StudentDetails: React.FC<{
     topic: '',
     homework: '',
     controlWork: '',
-    testScore: '',
+    solvedTasks: [],
     topicComment: '',
     studentComment: ''
   });
@@ -108,12 +163,30 @@ const StudentDetails: React.FC<{
   const [expandedLessonId, setExpandedLessonId] = useState<string | null>(null);
 
   const progressData = student.lessons
-    .filter((l) => l.status === 'DONE' && typeof l.testScore === 'number')
+    .filter((l) => {
+      if (l.status !== 'DONE') return false;
+      const solvedTasks = l.solvedTasks ?? [];
+      if (solvedTasks.length > 0) {
+        const primaryScore = calculatePrimaryScore(solvedTasks);
+        return convertToTestScore(primaryScore) !== null;
+      }
+      return typeof l.testScore === 'number';
+    })
     .sort((a, b) => dayjs(a.date).valueOf() - dayjs(b.date).valueOf())
-    .map((l) => ({
-      date: dayjs(l.date).format('DD.MM'),
-      score: l.testScore as number
-    }));
+    .map((l) => {
+      const solvedTasks = l.solvedTasks ?? [];
+      let testScore: number;
+      if (solvedTasks.length > 0) {
+        const primaryScore = calculatePrimaryScore(solvedTasks);
+        testScore = convertToTestScore(primaryScore) ?? (l.testScore ?? 0);
+      } else {
+        testScore = l.testScore ?? 0;
+      }
+      return {
+        date: dayjs(l.date).format('DD.MM'),
+        score: testScore
+      };
+    });
 
   const totalPaid = student.payments
     .filter((p) => p.status === 'PAID')
@@ -133,6 +206,34 @@ const StudentDetails: React.FC<{
       return dayjs(a.date).valueOf() - dayjs(b.date).valueOf();
     });
   }, [student.lessons]);
+
+  /** Получает последнее занятие ученика с решёнными заданиями (самое свежее по дате) */
+  const getLastLessonWithTasks = useMemo(() => {
+    if (student.lessons.length === 0) return null;
+    // Сортируем по дате (от новых к старым) и ищем первое с решёнными заданиями
+    const sortedByDate = [...student.lessons].sort((a, b) => 
+      dayjs(b.date).valueOf() - dayjs(a.date).valueOf()
+    );
+    // Ищем последнее занятие, у которого есть решённые задания
+    const lastWithTasks = sortedByDate.find((l) => l.solvedTasks && l.solvedTasks.length > 0);
+    // Если есть занятие с заданиями - возвращаем его, иначе возвращаем просто последнее
+    return lastWithTasks ?? sortedByDate[0];
+  }, [student.lessons]);
+
+  // Автоматически копируем задания при открытии диалога (для новых и редактируемых занятий без заданий)
+  useEffect(() => {
+    if (isLessonDialogOpen) {
+      const lastLessonSolvedTasks = getLastLessonWithTasks?.solvedTasks ?? [];
+      if (lastLessonSolvedTasks.length > 0 && editingLesson.solvedTasks.length === 0) {
+        // Если заданий нет - копируем из последнего занятия с заданиями
+        setEditingLesson((prev) => ({
+          ...prev,
+          solvedTasks: [...lastLessonSolvedTasks]
+        }));
+      }
+    }
+  }, [isLessonDialogOpen, getLastLessonWithTasks]);
+
 
   return (
     <Box>
@@ -316,12 +417,14 @@ const StudentDetails: React.FC<{
                 size="medium"
                 onClick={() => {
                   setEditingLessonId(null);
+                  // Копируем выбранные задания из последнего занятия с заданиями
+                  const lastLessonSolvedTasks = getLastLessonWithTasks?.solvedTasks ?? [];
                   setEditingLesson({
                     date: dayjs().format('YYYY-MM-DD'),
                     topic: '',
                     homework: '',
                     controlWork: '',
-                    testScore: '',
+                    solvedTasks: lastLessonSolvedTasks.length > 0 ? [...lastLessonSolvedTasks] : [], // Копируем массив
                     topicComment: '',
                     studentComment: ''
                   });
@@ -406,11 +509,32 @@ const StudentDetails: React.FC<{
                                 Контрольная: {l.controlWork}
                               </Typography>
                             )}
-                            {typeof l.testScore === 'number' && (
-                              <Typography variant="body2" display="block">
-                                Баллы ЕГЭ: {l.testScore}
-                              </Typography>
-                            )}
+                            {(() => {
+                              const solvedTasks = l.solvedTasks ?? [];
+                              if (solvedTasks.length === 0 && typeof l.testScore !== 'number') return null;
+                              
+                              const primaryScore = solvedTasks.length > 0 
+                                ? calculatePrimaryScore(solvedTasks) 
+                                : null;
+                              const testScore = primaryScore !== null 
+                                ? convertToTestScore(primaryScore) 
+                                : l.testScore ?? null;
+                              
+                              if (testScore === null) return null;
+                              
+                              return (
+                                <Box sx={{ mt: 0.5 }}>
+                                  <Typography variant="body2" display="block">
+                                    <strong>Баллы ЕГЭ:</strong> {testScore}
+                                  </Typography>
+                                  {solvedTasks.length > 0 && (
+                                    <Typography variant="caption" color="text.secondary" display="block">
+                                      Первичный: {primaryScore} | Решено заданий: {solvedTasks.join(', ')}
+                                    </Typography>
+                                  )}
+                                </Box>
+                              );
+                            })()}
                             {l.topicComment && (
                               <Typography variant="body2" display="block">
                                 Описание работы: {l.topicComment}
@@ -429,15 +553,39 @@ const StudentDetails: React.FC<{
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setEditingLessonId(l.id);
+                                  // Если у занятия нет заданий, копируем из предыдущего занятия
+                                  const currentTasks = l.solvedTasks ?? [];
+                                  let tasksToUse = currentTasks;
+                                  if (currentTasks.length === 0) {
+                                    // Ищем предыдущее занятие с заданиями (раньше по дате)
+                                    const sortedByDate = [...student.lessons].sort((a, b) => 
+                                      dayjs(b.date).valueOf() - dayjs(a.date).valueOf()
+                                    );
+                                    const currentIndex = sortedByDate.findIndex(lesson => lesson.id === l.id);
+                                    // Ищем предыдущее занятие с заданиями
+                                    for (let i = currentIndex + 1; i < sortedByDate.length; i++) {
+                                      const prevLesson = sortedByDate[i];
+                                      if (prevLesson.solvedTasks && prevLesson.solvedTasks.length > 0) {
+                                        tasksToUse = [...prevLesson.solvedTasks];
+                                        break;
+                                      }
+                                    }
+                                    // Если не нашли предыдущее, ищем любое занятие с заданиями
+                                    if (tasksToUse.length === 0) {
+                                      const lastWithTasks = sortedByDate.find((lesson) => 
+                                        lesson.solvedTasks && lesson.solvedTasks.length > 0
+                                      );
+                                      if (lastWithTasks) {
+                                        tasksToUse = [...lastWithTasks.solvedTasks];
+                                      }
+                                    }
+                                  }
                                   setEditingLesson({
                                     date: dayjs(l.date).format('YYYY-MM-DD'),
                                     topic: l.topic,
                                     homework: l.homework ?? '',
                                     controlWork: l.controlWork ?? '',
-                                    testScore:
-                                      typeof l.testScore === 'number'
-                                        ? String(l.testScore)
-                                        : '',
+                                    solvedTasks: tasksToUse,
                                     topicComment: l.topicComment ?? '',
                                     studentComment: l.studentComment ?? ''
                                   });
@@ -515,13 +663,25 @@ const StudentDetails: React.FC<{
         </Grid>
       </Grid>
 
-      <Dialog
-        open={isLessonDialogOpen}
-        onClose={() => setIsLessonDialogOpen(false)}
-        fullWidth
-        maxWidth="sm"
-      >
-        <DialogTitle>Новое занятие</DialogTitle>
+        <Dialog
+          open={isLessonDialogOpen}
+          onClose={() => {
+            setIsLessonDialogOpen(false);
+            setEditingLessonId(null);
+            setEditingLesson({
+              date: dayjs().format('YYYY-MM-DD'),
+              topic: '',
+              homework: '',
+              controlWork: '',
+              solvedTasks: [],
+              topicComment: '',
+              studentComment: ''
+            });
+          }}
+          fullWidth
+          maxWidth="sm"
+        >
+        <DialogTitle>{editingLessonId ? 'Редактировать занятие' : 'Новое занятие'}</DialogTitle>
         <DialogContent sx={{ pt: 1, display: 'flex', flexDirection: 'column', gap: 2 }}>
           <TextField
             type="date"
@@ -557,14 +717,74 @@ const StudentDetails: React.FC<{
             }
             fullWidth
           />
-          <TextField
-            label="Баллы ЕГЭ (если уже есть)"
-            value={editingLesson.testScore}
-            onChange={(e) =>
-              setEditingLesson((prev) => ({ ...prev, testScore: e.target.value }))
-            }
-            fullWidth
-          />
+          {/* Выбор решённых заданий ЕГЭ */}
+          <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, p: 2 }}>
+            <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.5 }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+                Решённые задания ЕГЭ
+              </Typography>
+              {!editingLessonId && editingLesson.solvedTasks.length > 0 && getLastLessonWithTasks?.solvedTasks && 
+               JSON.stringify([...editingLesson.solvedTasks].sort()) === JSON.stringify([...getLastLessonWithTasks.solvedTasks].sort()) && (
+                <Chip 
+                  label="Скопировано из предыдущего занятия" 
+                  size="small" 
+                  color="info" 
+                  sx={{ fontSize: '0.7rem', height: 20 }}
+                />
+              )}
+            </Stack>
+            <FormGroup>
+              <Grid container spacing={1}>
+                {Array.from({ length: 27 }, (_, i) => {
+                  const taskNum = i + 1;
+                  const isChecked = editingLesson.solvedTasks.includes(taskNum);
+                  const weight = taskNum === 26 || taskNum === 27 ? 2 : 1;
+                  
+                  return (
+                    <Grid item xs={6} sm={4} md={3} key={taskNum}>
+                      <FormControlLabel
+                        control={
+                          <Checkbox
+                            checked={isChecked}
+                            onChange={(e) => {
+                              const newTasks = e.target.checked
+                                ? [...editingLesson.solvedTasks, taskNum].sort((a, b) => a - b)
+                                : editingLesson.solvedTasks.filter((t) => t !== taskNum);
+                              // Автоматически пересчитываем баллы при изменении заданий
+                              setEditingLesson((prev) => ({ ...prev, solvedTasks: newTasks }));
+                            }}
+                            size="small"
+                          />
+                        }
+                        label={
+                          <Typography variant="body2">
+                            Задание {taskNum}
+                            {weight === 2 && <span style={{ color: '#d32f2f', fontWeight: 600 }}> (×2)</span>}
+                          </Typography>
+                        }
+                      />
+                    </Grid>
+                  );
+                })}
+              </Grid>
+            </FormGroup>
+            <Box sx={{ mt: 2, p: 1.5, bgcolor: 'background.default', borderRadius: 1 }}>
+              {editingLesson.solvedTasks.length > 0 ? (
+                <>
+                  <Typography variant="body2" sx={{ mb: 0.5 }}>
+                    <strong>Первичный балл:</strong> {calculatePrimaryScore(editingLesson.solvedTasks)}
+                  </Typography>
+                  <Typography variant="body2" color="primary.main" sx={{ fontWeight: 600 }}>
+                    <strong>Тестовый балл:</strong> {convertToTestScore(calculatePrimaryScore(editingLesson.solvedTasks)) ?? '—'}
+                  </Typography>
+                </>
+              ) : (
+                <Typography variant="body2" color="text.secondary">
+                  Выберите решённые задания для автоматического подсчёта баллов
+                </Typography>
+              )}
+            </Box>
+          </Box>
           <TextField
             label="Описание работы"
             value={editingLesson.topicComment}
@@ -587,18 +807,36 @@ const StudentDetails: React.FC<{
           />
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setIsLessonDialogOpen(false)}>Отмена</Button>
+          <Button
+            onClick={() => {
+              setIsLessonDialogOpen(false);
+              setEditingLessonId(null);
+              setEditingLesson({
+                date: dayjs().format('YYYY-MM-DD'),
+                topic: '',
+                homework: '',
+                controlWork: '',
+                solvedTasks: [],
+                topicComment: '',
+                studentComment: ''
+              });
+            }}
+          >
+            Отмена
+          </Button>
           <Button
             variant="contained"
             onClick={async () => {
+              const primaryScore = calculatePrimaryScore(editingLesson.solvedTasks);
+              const testScore = convertToTestScore(primaryScore);
+              
               const baseData: Omit<StudentLesson, 'id' | 'status'> = {
                 date: dayjs(editingLesson.date).toISOString(),
                 topic: editingLesson.topic,
                 homework: editingLesson.homework || undefined,
                 controlWork: editingLesson.controlWork || undefined,
-                testScore: editingLesson.testScore
-                  ? Number(editingLesson.testScore)
-                  : undefined,
+                solvedTasks: editingLesson.solvedTasks.length > 0 ? editingLesson.solvedTasks : undefined,
+                testScore: testScore ?? undefined,
                 topicComment: editingLesson.topicComment || undefined,
                 studentComment: editingLesson.studentComment || undefined
               };
@@ -642,6 +880,15 @@ const StudentDetails: React.FC<{
                 onChange({ ...student, lessons: [...student.lessons, newLesson] });
               }
               setEditingLessonId(null);
+              setEditingLesson({
+                date: dayjs().format('YYYY-MM-DD'),
+                topic: '',
+                homework: '',
+                controlWork: '',
+                solvedTasks: [],
+                topicComment: '',
+                studentComment: ''
+              });
               setIsLessonDialogOpen(false);
             }}
           >
